@@ -10,15 +10,52 @@
 # extended attributes used for importance scoring.
 # ---------------------------------------------------------------------------
 channels:
-  - username: ai_news
+  # Independent / international Russian-language news outlets.
+  - username: meduzalive
     weight: 1.2
-    category: ai
-  - username: crypto_alpha
+    category: news
+  - username: bbcrussian
+    weight: 1.2
+    category: news
+  - username: istories_media
+    weight: 1.2
+    category: investigations
+  - username: novaya_pishet
+    weight: 1.2
+    category: investigations
+  - username: agentstvonews
+    weight: 1.1
+    category: news
+  - username: mediazzzona
+    weight: 1.1
+    category: news
+  - username: sotaproject
+    weight: 1.1
+    category: news
+  - username: astrapress
+    weight: 1.1
+    category: news
+  - username: currenttime
+    weight: 1.1
+    category: news
+  - username: radiosvoboda
     weight: 1.0
-    category: crypto
-  - username: ads_signals
-    weight: 0.9
-    category: ads
+    category: news
+  - username: svtvnews
+    weight: 1.0
+    category: news
+  - username: dwglavnoe
+    weight: 1.0
+    category: news
+  - username: varlamov_news
+    weight: 1.0
+    category: news
+  - username: ostorozhno_novosti
+    weight: 1.0
+    category: news
+  - username: Ateobreaking
+    weight: 1.0
+    category: news
 
 # ---------------------------------------------------------------------------
 # Filtering layer.
@@ -81,23 +118,35 @@ scoring:
 
 # ---------------------------------------------------------------------------
 # Keywords that boost importance. Case-insensitive substring match on the
-# cleaned text.
+# cleaned text. Tailored for Russian-language news monitoring.
 # ---------------------------------------------------------------------------
 keywords:
-  - OpenAI
-  - Anthropic
-  - Claude
-  - GPT
-  - Gemini
-  - TikTok
-  - Facebook Ads
-  - Google Ads
-  - арбитраж
-  - SEC
-  - ETF
-  - airdrop
-  - листинг
-  - regulation
+  - Путин
+  - Кремль
+  - война
+  - Украина
+  - санкции
+  - мобилизация
+  - ВСУ
+  - Зеленский
+  - Минобороны
+  - переговоры
+  - выборы
+  - оппозиция
+  - арест
+  - обыск
+  - приговор
+  - закон
+  - Госдума
+  - Конституция
+  - протест
+  - ракета
+  - дрон
+  - удар
+  - погибли
+  - раненые
+  - Лукашенко
+  - Беларусь
 
 # ---------------------------------------------------------------------------
 # LLM provider (OpenRouter).
