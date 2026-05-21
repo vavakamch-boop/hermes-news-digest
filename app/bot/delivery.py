@@ -58,7 +58,7 @@ class DigestDeliveryBot:
                 raise RuntimeError("BOT_TOKEN is not configured")
             self._bot = Bot(
                 token=self._token,
-                default=DefaultBotProperties(parse_mode=ParseMode.MARKDOWN_V2),
+                default=DefaultBotProperties(parse_mode=ParseMode.HTML),
             )
         return self._bot
 

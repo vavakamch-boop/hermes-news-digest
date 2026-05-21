@@ -202,6 +202,7 @@ class TelegramUserBot:
                 channel=None,
                 lookback_hours=settings.filters.duplicate_lookback_hours,
                 limit=500,
+                exclude_id=message_pk,
             )
 
         recent_texts = [r.cleaned_text or "" for r in recent]

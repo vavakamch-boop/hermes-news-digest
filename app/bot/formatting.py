@@ -119,7 +119,38 @@ def escape_markdown_v2(text: str) -> str:
     return "".join("\\" + ch if ch in _MD_SPECIAL else ch for ch in text)
 
 
+_BOLD_RE = re.compile(r"\*\*(.+?)\*\*", re.DOTALL)
+_INLINE_CODE_RE = re.compile(r"`([^`\n]+?)`")
+# Italic underscore form (``_text_``) only matches when bounded by
+# whitespace / start-of-string to avoid eating identifiers like ``foo_bar``.
+_ITALIC_RE = re.compile(r"(^|[\s(])_([^_\n]+?)_(?=$|[\s.,;:!?)])", re.MULTILINE)
+
+
+def _escape_html(text: str) -> str:
+    return (
+        text.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
+
+
+def markdownish_to_html(text: str) -> str:
+    """Convert CommonMark-style markdown emitted by the LLM to Telegram HTML.
+
+    Telegram's HTML parser is strict about a small whitelist of tags but
+    is otherwise much more forgiving than MarkdownV2 — in particular it
+    does not require us to escape periods, parentheses or hyphens. We
+    therefore HTML-escape the raw content, then re-introduce ``<b>``,
+    ``<i>`` and ``<code>`` for the few markdown constructs the LLM is
+    likely to emit.
+    """
+    escaped = _escape_html(text)
+    escaped = _BOLD_RE.sub(r"<b>\1</b>", escaped)
+    escaped = _INLINE_CODE_RE.sub(r"<code>\1</code>", escaped)
+    escaped = _ITALIC_RE.sub(r"\1<i>\2</i>", escaped)
+    return escaped
+
+
 def format_digest(title: str, body: str) -> str:
-    """Wrap a digest body with a bold title (MarkdownV2 compatible)."""
-    title_escaped = escape_markdown_v2(title)
-    return f"*{title_escaped}*\n\n{body.strip()}"
+    """Wrap a digest body with a bold title (Telegram HTML)."""
+    return f"<b>{_escape_html(title)}</b>\n\n{markdownish_to_html(body.strip())}"

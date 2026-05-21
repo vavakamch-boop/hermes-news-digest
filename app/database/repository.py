@@ -130,9 +130,15 @@ async def get_candidates_for_dedup(
     channel: str | None,
     lookback_hours: int,
     limit: int = 500,
+    exclude_id: int | None = None,
 ) -> Sequence[Message]:
     """Return recent messages used as comparison candidates for duplicate
-    detection (cleaned_text + embedding)."""
+    detection (cleaned_text + embedding).
+
+    ``exclude_id`` filters out the candidate currently being scored — its
+    row already exists in the table (upsert happens before dedup) and
+    would otherwise match itself with similarity 100.
+    """
     since = datetime.now(UTC) - timedelta(hours=lookback_hours)
     stmt = (
         select(Message)
@@ -140,6 +146,8 @@ async def get_candidates_for_dedup(
         .where(Message.cleaned_text.is_not(None))
         .where(Message.is_filtered.is_(False))
     )
+    if exclude_id is not None:
+        stmt = stmt.where(Message.id != exclude_id)
     if channel:
         # cross-channel duplicates are common; this branch is reserved.
         pass

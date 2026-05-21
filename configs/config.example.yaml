@@ -159,8 +159,12 @@ ai:
   max_context_chars: 60000
   # Per-call temperature.
   temperature: 0.2
-  # Maximum tokens to generate for digest summaries.
-  max_output_tokens: 900
+  # Maximum tokens for the LLM response.
+  #
+  # "Reasoning" models (gpt-oss, o1, etc.) spend a non-trivial fraction of
+  # this budget on hidden chain-of-thought tokens. If you see
+  # finish_reason="length" or empty content fields, raise this.
+  max_output_tokens: 4000
   # Retry policy.
   max_retries: 4
   retry_backoff_seconds: 2.0

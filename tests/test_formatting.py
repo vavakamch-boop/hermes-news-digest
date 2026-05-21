@@ -43,5 +43,15 @@ def test_escape_markdown_v2() -> None:
 
 def test_format_digest_wraps_title() -> None:
     out = format_digest("Title 1.0", "body line")
-    assert out.startswith("*Title")
+    assert out.startswith("<b>Title 1.0</b>")
     assert "body line" in out
+
+
+def test_format_digest_converts_bold_and_escapes_html() -> None:
+    body = "**Главное**\n\nДоход компании <Меркурий> вырос на 25%."
+    out = format_digest("Утро", body)
+    assert "<b>Главное</b>" in out
+    # HTML-significant chars from the body are escaped.
+    assert "&lt;Меркурий&gt;" in out
+    # Periods, hyphens, parentheses must NOT be escaped (we are in HTML mode).
+    assert "25%." in out
