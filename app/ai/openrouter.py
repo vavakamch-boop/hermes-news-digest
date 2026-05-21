@@ -1,8 +1,14 @@
-"""Thin async client for the OpenRouter REST API.
+"""Thin async client for OpenAI-compatible chat/embedding APIs.
 
-OpenRouter is OpenAI-compatible (``/v1/chat/completions`` and
-``/v1/embeddings``), so we use ``httpx`` directly instead of pulling in the
-full ``openai`` SDK. This keeps the surface tiny and easy to mock in tests.
+The canonical target is OpenRouter (``https://openrouter.ai/api/v1``) but
+any provider that exposes ``/v1/chat/completions`` (and optionally
+``/v1/embeddings``) with Bearer-token auth works — e.g. Ollama Cloud
+(``https://ollama.com/v1``), vLLM, llama.cpp server, Together, Fireworks.
+The base URL and model name are configurable via env vars
+(``LLM_BASE_URL`` / ``LLM_CHAT_MODEL``) or the YAML ``ai`` block.
+
+We use ``httpx`` directly instead of the full ``openai`` SDK to keep the
+surface tiny and easy to mock in tests.
 """
 
 from __future__ import annotations
@@ -79,7 +85,10 @@ class OpenRouterClient:
     ) -> None:
         settings = get_settings()
         self._api_key = api_key or settings.env.openrouter_api_key
-        self._base_url = (base_url or settings.app.ai.base_url).rstrip("/")
+        # Resolution order for base URL: explicit arg → env override
+        # (LLM_BASE_URL) → YAML config (ai.base_url).
+        resolved = base_url or settings.env.llm_base_url or settings.app.ai.base_url
+        self._base_url = resolved.rstrip("/")
         self._referer = settings.env.openrouter_http_referer
         self._app_title = settings.env.openrouter_app_title
         self._timeout = timeout

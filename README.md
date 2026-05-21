@@ -91,8 +91,10 @@ project/
    | `TG_API_ID` / `TG_API_HASH` / `TG_PHONE` | Telethon userbot credentials ([my.telegram.org/apps](https://my.telegram.org/apps)) |
    | `BOT_TOKEN` | Token from `@BotFather` |
    | `DIGEST_CHAT_ID` | Where to deliver digests (chat id / `@channel`) |
-   | `OPENROUTER_API_KEY` | OpenRouter API key |
-   | `OPENROUTER_MODEL` | Chat model (default `openai/gpt-4o-mini`) |
+   | `OPENROUTER_API_KEY` | LLM bearer token (works for any OpenAI-compatible provider) |
+   | `LLM_BASE_URL` | LLM endpoint (default OpenRouter; e.g. `https://ollama.com/v1` for Ollama Cloud) |
+   | `LLM_CHAT_MODEL` | Chat model (default `openai/gpt-4o-mini`; e.g. `gpt-oss:120b-cloud`) |
+   | `LLM_DISABLE_EMBEDDINGS` | `true` to skip embedding-based dedup (e.g. for Ollama Cloud) |
    | `DATABASE_URL` | `postgresql+asyncpg://hermes:hermes@postgres:5432/hermes` |
    | `REDIS_URL` | `redis://redis:6379/0` |
 

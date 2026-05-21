@@ -113,9 +113,12 @@ class DigestGenerator:
         prompt_template: str,
         include_trends: bool,
     ) -> DigestResult:
-        settings = get_settings().app
+        full_settings = get_settings()
+        settings = full_settings.app
         cfg = settings.digest
         ai_cfg = settings.ai
+        # LLM_CHAT_MODEL env var overrides the YAML chat_model.
+        chat_model = full_settings.env.llm_chat_model or ai_cfg.chat_model
 
         async with session_scope() as session:
             messages: Sequence[Message] = await get_recent_messages(
@@ -141,7 +144,7 @@ class DigestGenerator:
                 "Существенных новостей за этот период не зафиксировано."
             )
             await self._persist_summary(
-                digest_type, empty, window_start, window_end, 0, 0.0, ai_cfg.chat_model
+                digest_type, empty, window_start, window_end, 0, 0.0, chat_model
             )
             return DigestResult(
                 type=digest_type,
@@ -150,7 +153,7 @@ class DigestGenerator:
                 window_end=window_end,
                 source_message_count=0,
                 cost_usd=0.0,
-                model=ai_cfg.chat_model,
+                model=chat_model,
             )
 
         messages_block = self._format_messages_block(
@@ -172,7 +175,7 @@ class DigestGenerator:
 
         client = self._ensure_client()
         response = await client.chat(
-            model=ai_cfg.chat_model,
+            model=chat_model,
             messages=[
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": user_prompt},
@@ -184,7 +187,7 @@ class DigestGenerator:
         content = client.extract_text(response).strip()
         usage = client.extract_usage(response)
         cost = estimate_cost(
-            ai_cfg.chat_model, usage["prompt_tokens"], usage["completion_tokens"]
+            chat_model, usage["prompt_tokens"], usage["completion_tokens"]
         )
 
         log.info(
@@ -202,7 +205,7 @@ class DigestGenerator:
             window_end,
             len(messages),
             cost,
-            ai_cfg.chat_model,
+            chat_model,
             usage=usage,
         )
 
@@ -213,7 +216,7 @@ class DigestGenerator:
             window_end=window_end,
             source_message_count=len(messages),
             cost_usd=cost,
-            model=ai_cfg.chat_model,
+            model=chat_model,
         )
 
     # ------------------------------------------------------------------

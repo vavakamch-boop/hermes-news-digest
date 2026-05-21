@@ -53,7 +53,8 @@ async def embed_texts(
         return []
 
     settings = get_settings()
-    model = settings.app.ai.embedding_model
+    # LLM_EMBEDDING_MODEL env var overrides the YAML embedding_model.
+    model = settings.env.llm_embedding_model or settings.app.ai.embedding_model
     results: list[list[float]] = []
     total_prompt_tokens = 0
 

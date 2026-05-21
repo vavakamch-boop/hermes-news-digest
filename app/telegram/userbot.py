@@ -52,7 +52,9 @@ class TelegramUserBot:
         ``sessions/<TG_SESSION_NAME>``.
     enable_embeddings:
         Whether to compute embeddings for every accepted message. When the
-        OpenRouter API key is missing this is silently disabled.
+        LLM API key is missing — or ``LLM_DISABLE_EMBEDDINGS=true`` — this
+        is silently disabled and the pipeline falls back to fuzzy dedup
+        only.
     """
 
     def __init__(
@@ -64,7 +66,9 @@ class TelegramUserBot:
         settings = get_settings()
         self._settings = settings
         self._enable_embeddings = (
-            enable_embeddings and bool(settings.env.openrouter_api_key)
+            enable_embeddings
+            and bool(settings.env.openrouter_api_key)
+            and not settings.env.llm_disable_embeddings
         )
 
         if settings.env.tg_api_id is None or not settings.env.tg_api_hash:

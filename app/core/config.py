@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AliasChoices, BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -45,14 +45,22 @@ class EnvSettings(BaseSettings):
     bot_token: str | None = Field(default=None, alias="BOT_TOKEN")
     digest_chat_id: str | None = Field(default=None, alias="DIGEST_CHAT_ID")
 
-    # LLM (OpenRouter)
-    openrouter_api_key: str | None = Field(default=None, alias="OPENROUTER_API_KEY")
-    openrouter_model: str = Field(
-        default="openai/gpt-4o-mini", alias="OPENROUTER_MODEL"
+    # LLM provider.
+    #
+    # The repo ships with OpenRouter defaults but the client speaks the
+    # OpenAI-compatible REST dialect (``/v1/chat/completions``,
+    # ``/v1/embeddings`` + Bearer auth), so you can point it at any compatible
+    # provider — Ollama Cloud, vLLM, llama.cpp server, Together, Fireworks —
+    # just by changing ``LLM_BASE_URL`` and ``LLM_CHAT_MODEL``.
+    openrouter_api_key: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("LLM_API_KEY", "OPENROUTER_API_KEY"),
     )
-    openrouter_embedding_model: str = Field(
-        default="openai/text-embedding-3-small",
-        alias="OPENROUTER_EMBEDDING_MODEL",
+    llm_base_url: str | None = Field(default=None, alias="LLM_BASE_URL")
+    llm_chat_model: str | None = Field(default=None, alias="LLM_CHAT_MODEL")
+    llm_embedding_model: str | None = Field(default=None, alias="LLM_EMBEDDING_MODEL")
+    llm_disable_embeddings: bool = Field(
+        default=False, alias="LLM_DISABLE_EMBEDDINGS"
     )
     openrouter_http_referer: str = Field(
         default="https://github.com/vavakamch-boop/hermes-news-digest",
