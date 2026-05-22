@@ -223,52 +223,79 @@ _SECTION_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     ),
 ]
 
-# Rewrite ``<a href="https://t.me/<channel>/<id>">…</a>`` so the link
-# text always reads ``@channel`` — regardless of what the LLM put in
-# the brackets (``src``, ``src1``, ``[link]``, etc.).
-_TG_LINK_RE = re.compile(
-    r'<a href="(https://t\.me/([A-Za-z0-9_]+)/\d+)">[^<]*</a>'
-)
-_BULLET_RE = re.compile(r"(?m)^[\-*•]\s+")
+_BULLET_RE = re.compile(r"(?m)^(?:[\-*•]\s*)+")
 
-# Token that matches the *normalized* link form emitted by ``_TG_LINK_RE``.
-_NORMALIZED_LINK_RE = re.compile(
-    r'<a href="https://t\.me/([A-Za-z0-9_]+)/\d+">@\1</a>'
+# A single Telegram post link (``https://t.me/<channel>/<message_id>``)
+# wrapped around arbitrary anchor text — this is what the LLM emits
+# inline now (anchor = a short meaningful phrase from the bullet).
+_TG_LINK_TAG_RE = re.compile(
+    r'<a href="https://t\.me/([A-Za-z0-9_]+)/\d+">([^<]+)</a>'
 )
-_LINK_SPLIT_RE = re.compile(
-    r'(<a href="https://t\.me/[A-Za-z0-9_]+/\d+">@[A-Za-z0-9_]+</a>)'
+_TG_LINK_SPLIT_RE = re.compile(
+    r'(<a href="https://t\.me/[A-Za-z0-9_]+/\d+">[^<]+</a>)'
+)
+# Anchor labels that are not meaningful content (``src``, ``@channel``,
+# ``Источник``, ``Подробнее``, ``link``, ``[1]``, …). When the LLM
+# relapses into a tail-style attribution we strip the ``<a>`` entirely
+# rather than leaving a clickable but content-free word in the bullet.
+_LEGACY_TAIL_LABEL_RE = re.compile(
+    r"^(?:"
+    r"@[A-Za-z0-9_]+"  # @channel
+    r"|src\d*"  # src / src1 / src2
+    r"|link\d*"  # link
+    r"|подробнее"
+    r"|подробности"
+    r"|источник"
+    r"|источники"
+    r"|ссылка"
+    r"|ссылки"
+    r"|тут|здесь"
+    r"|\[\d+\]"  # [1] [2] …
+    r"|\d+"  # raw numeric label
+    r")$",
+    re.IGNORECASE,
 )
 
 MAX_SOURCES_PER_BULLET = 3
 
 
-def _dedup_and_cap_links_per_line(html: str, *, max_links: int) -> str:
-    """For each line in ``html``, dedup `@channel` links by channel and
-    keep at most ``max_links``. Keeps the first-seen reference per
-    channel (matches the upstream LLM's "most-relevant-first" ordering).
+def _dedup_inline_links_per_line(html: str, *, max_links: int) -> str:
+    """For each line:
+
+    * Keep the first ``<a>`` tag per channel; later occurrences of the
+      same channel collapse to their plain anchor text (the sentence
+      is preserved verbatim, just no longer clickable).
+    * Cap at ``max_links`` distinct channels per line; further links
+      also collapse to plain text.
+    * Drop legacy ``@channel`` / ``src`` tail-style link labels (no
+      meaningful anchor text — just noise).
     """
 
     def _process(line: str) -> str:
         if "<a href=" not in line:
             return line
-        pieces = _LINK_SPLIT_RE.split(line)
-        # ``split`` alternates [text, link, text, link, …].
+        pieces = _TG_LINK_SPLIT_RE.split(line)
         seen: set[str] = set()
         kept = 0
         out: list[str] = []
         for piece in pieces:
-            m = _NORMALIZED_LINK_RE.fullmatch(piece)
-            if m is not None:
-                channel = m.group(1)
-                if channel in seen or kept >= max_links:
-                    # Drop the link; absorb the trailing space that
-                    # used to separate it from the previous link so we
-                    # don't end up with a run of stranded spaces.
-                    if out and out[-1].endswith(" "):
-                        out[-1] = out[-1].rstrip(" ")
-                    continue
-                seen.add(channel)
-                kept += 1
+            m = _TG_LINK_TAG_RE.fullmatch(piece)
+            if m is None:
+                out.append(piece)
+                continue
+            channel, anchor = m.group(1), m.group(2).strip()
+            # Legacy "src" / "@channel" anchor text is pure noise — drop
+            # the tag *and* trim a leftover separator space.
+            if _LEGACY_TAIL_LABEL_RE.fullmatch(anchor):
+                if out and out[-1].endswith(" "):
+                    out[-1] = out[-1].rstrip(" ")
+                continue
+            if channel in seen or kept >= max_links:
+                # Preserve the anchor wording, just unwrap the link.
+                out.append(anchor)
+                continue
+            seen.add(channel)
+            kept += 1
             out.append(piece)
         return "".join(out)
 
@@ -276,15 +303,19 @@ def _dedup_and_cap_links_per_line(html: str, *, max_links: int) -> str:
 
 
 def _polish_digest_body(html: str) -> str:
-    """Normalize the LLM output: emoji section headers, ▪️ bullets,
-    @channel link text, deduplicated and capped source list. The LLM
-    is *asked* to emit this layout via the system prompt; this
-    function is a defensive guarantee."""
+    """Normalize the LLM output without disturbing inline anchors:
+
+    * canonical emoji-prefixed section headers,
+    * ``▪️`` bullets in place of ``- ``/``* ``,
+    * each ``<a>`` to a Telegram post is kept as-is — but per line we
+      dedup by channel and cap the number of distinct sources, so a
+      bullet that the LLM linked to the same channel multiple times
+      stays readable.
+    """
     out = html
     for pattern, replacement in _SECTION_PATTERNS:
         out = pattern.sub(replacement, out)
-    out = _TG_LINK_RE.sub(r'<a href="\1">@\2</a>', out)
-    out = _dedup_and_cap_links_per_line(out, max_links=MAX_SOURCES_PER_BULLET)
+    out = _dedup_inline_links_per_line(out, max_links=MAX_SOURCES_PER_BULLET)
     out = _BULLET_RE.sub("▪️ ", out)
     return out
 

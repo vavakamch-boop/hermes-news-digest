@@ -113,12 +113,14 @@ def test_format_feed_item_escapes_html_and_truncates() -> None:
     assert "…" in out
 
 
-def test_polish_digest_body_normalizes_sections_and_links() -> None:
+def test_polish_digest_body_sections_and_bullets() -> None:
+    """Inline anchors are preserved verbatim; only sections and
+    bullets get rewritten."""
     html = (
         "<b>1. Россия и СНГ</b>\n"
-        '- Новость один. <a href="https://t.me/meduzalive/142625">src</a>\n'
+        '- Удар по <a href="https://t.me/meduzalive/142625">Сызранскому НПЗ</a>.\n'
         "<b>2. Мировые новости</b>\n"
-        '* Новость два. <a href="https://t.me/bbcrussian/95179">src1</a>\n'
+        '* <a href="https://t.me/bbcrussian/95179">ЕС встретился</a> в Брюсселе.\n'
         "<b>Тренды дня</b>\n"
         "- Тенденция.\n"
     )
@@ -126,44 +128,108 @@ def test_polish_digest_body_normalizes_sections_and_links() -> None:
     assert "🇷🇺 <b>Россия и СНГ</b>" in out
     assert "🌍 <b>Мировые новости</b>" in out
     assert "📈 <b>Тренды дня</b>" in out
-    # Link text normalized to @channel.
-    assert '<a href="https://t.me/meduzalive/142625">@meduzalive</a>' in out
-    assert '<a href="https://t.me/bbcrussian/95179">@bbcrussian</a>' in out
-    # Bullets converted (no leading "- " / "* " in output).
-    assert "▪️ Новость один." in out
-    assert "▪️ Новость два." in out
+    # Inline anchors preserved with their meaningful text.
+    assert (
+        '<a href="https://t.me/meduzalive/142625">Сызранскому НПЗ</a>'
+        in out
+    )
+    assert (
+        '<a href="https://t.me/bbcrussian/95179">ЕС встретился</a>'
+        in out
+    )
+    assert "▪️ Удар по " in out
+    assert "▪️ " in out
 
 
-def test_polish_digest_body_caps_links_per_bullet() -> None:
-    """Each bullet keeps at most 3 distinct channel links."""
+def test_polish_digest_body_caps_distinct_channels_per_line() -> None:
+    """No more than 3 distinct channels keep their hyperlink per line —
+    later links collapse to plain text but the anchor wording stays."""
     html = (
-        "- Новость. "
-        '<a href="https://t.me/a/1">src</a> '
-        '<a href="https://t.me/b/2">src</a> '
-        '<a href="https://t.me/c/3">src</a> '
-        '<a href="https://t.me/d/4">src</a> '
-        '<a href="https://t.me/e/5">src</a>'
+        "- Новость про "
+        '<a href="https://t.me/a/1">A</a>, '
+        '<a href="https://t.me/b/2">B</a>, '
+        '<a href="https://t.me/c/3">C</a>, '
+        '<a href="https://t.me/d/4">D</a> и '
+        '<a href="https://t.me/e/5">E</a>.'
     )
     out = _polish_digest_body(html)
-    assert "@a" in out
-    assert "@b" in out
-    assert "@c" in out
-    # Beyond the cap.
-    assert "@d" not in out
-    assert "@e" not in out
+    # First three keep their tags.
+    assert '<a href="https://t.me/a/1">A</a>' in out
+    assert '<a href="https://t.me/b/2">B</a>' in out
+    assert '<a href="https://t.me/c/3">C</a>' in out
+    # D and E collapsed to plain text — the words are still present.
+    assert '<a href="https://t.me/d/4">' not in out
+    assert '<a href="https://t.me/e/5">' not in out
+    assert "D" in out
+    assert "E" in out
 
 
 def test_polish_digest_body_dedups_same_channel_in_bullet() -> None:
-    """Multiple posts from the same channel collapse to a single link."""
+    """Multiple links to the same channel: keep the first, collapse the
+    rest to plain anchor text."""
     html = (
-        "- Новость. "
-        '<a href="https://t.me/a/1">src</a> '
-        '<a href="https://t.me/a/2">src</a> '
-        '<a href="https://t.me/b/3">src</a>'
+        "- В деле фигурируют "
+        '<a href="https://t.me/a/1">Иванов</a> и '
+        '<a href="https://t.me/a/2">Петров</a>, по сведениям '
+        '<a href="https://t.me/b/3">источников</a>.'
     )
     out = _polish_digest_body(html)
-    assert out.count("@a") == 1
-    assert "@b" in out
+    # First @a link preserved.
+    assert '<a href="https://t.me/a/1">Иванов</a>' in out
+    # Second @a link collapsed to plain "Петров".
+    assert '<a href="https://t.me/a/2">' not in out
+    assert "Петров" in out
+    # Different channel keeps its link.
+    assert '<a href="https://t.me/b/3">источников</a>' in out
+
+
+def test_polish_digest_body_drops_legacy_src_tails() -> None:
+    """If the LLM relapses to ``[src](url)`` tails, the link text is
+    pure noise — strip the tag entirely once we've hit the cap or a
+    duplicate."""
+    html = (
+        "- Новость. "
+        '<a href="https://t.me/a/1">a</a> '
+        '<a href="https://t.me/a/2">src</a> '
+        '<a href="https://t.me/b/3">src1</a> '
+        '<a href="https://t.me/c/4">src2</a>'
+    )
+    out = _polish_digest_body(html)
+    assert '<a href="https://t.me/a/1">a</a>' in out
+    # The duplicate-channel "src" tail should be removed entirely.
+    assert "src" not in out
+
+
+def test_polish_digest_body_strips_generic_russian_tail_labels() -> None:
+    """``[Источник](url)``, ``[Подробнее](url)``, ``[Ссылка](url)``,
+    ``[1](url)``, ``[здесь](url)`` etc. carry no anchor information —
+    drop them so the bullet is not polluted with stray clickable words.
+    """
+    html = (
+        "- Текст новости. "
+        '<a href="https://t.me/a/1">Источник</a> '
+        '<a href="https://t.me/b/2">Подробнее</a> '
+        '<a href="https://t.me/c/3">здесь</a> '
+        '<a href="https://t.me/d/4">[1]</a>'
+    )
+    out = _polish_digest_body(html)
+    # All four anchor labels are noise and must be removed.
+    assert "Источник" not in out
+    assert "Подробнее" not in out
+    assert "здесь" not in out
+    assert "[1]" not in out
+    # And the bullet itself remains.
+    assert "▪️ Текст новости." in out
+
+
+def test_polish_digest_body_collapses_double_bullet_marker() -> None:
+    """Some LLMs emit ``- - ``/``* * `` at the start of a bullet —
+    collapse runs of bullet markers into a single ▪️."""
+    html = "- - Новость один.\n* - Новость два.\n• Новость три."
+    out = _polish_digest_body(html)
+    assert out.count("▪️ ") == 3
+    assert "- - " not in out
+    assert "* - " not in out
 
 
 def test_polish_digest_body_does_not_double_emoji_when_llm_added_one() -> None:
@@ -180,10 +246,10 @@ def test_format_digest_for_telegram_full_layout() -> None:
     end = datetime(2026, 5, 22, 5, 0, tzinfo=UTC)
     body = (
         "**1. Россия и СНГ**\n"
-        "- Удар по НПЗ. [src](https://t.me/meduzalive/100)\n"
+        "- Украинские дроны атаковали [Сызранский НПЗ](https://t.me/meduzalive/100).\n"
         "\n"
         "**2. Мировые новости**\n"
-        "- ЕС встретился. [src](https://t.me/bbcrussian/200)\n"
+        "- В Брюсселе [ЕС обсудил](https://t.me/bbcrussian/200) санкции.\n"
     )
     result = _FakeResult(
         type="morning",
@@ -198,12 +264,17 @@ def test_format_digest_for_telegram_full_layout() -> None:
     assert "23:00" in out
     assert "08:00" in out  # 05:00 UTC + 3h
     assert "мая" in out
-    # Emoji sections from the polish step.
+    # Emoji sections.
     assert "🇷🇺 <b>Россия и СНГ</b>" in out
     assert "🌍 <b>Мировые новости</b>" in out
-    # Bullets and @channel links.
-    assert "▪️ Удар по НПЗ." in out
-    assert '<a href="https://t.me/meduzalive/100">@meduzalive</a>' in out
+    # Inline-anchor hyperlinks preserved verbatim.
+    assert (
+        '<a href="https://t.me/meduzalive/100">Сызранский НПЗ</a>' in out
+    )
+    assert (
+        '<a href="https://t.me/bbcrussian/200">ЕС обсудил</a>' in out
+    )
+    assert "▪️ Украинские дроны атаковали " in out
 
 
 def test_parse_chat_id_list_handles_separators() -> None:
