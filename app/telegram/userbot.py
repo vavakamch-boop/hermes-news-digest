@@ -14,7 +14,7 @@ supervisor coroutine that restarts the connection after fatal errors.
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from telethon import TelegramClient, events
 from telethon.errors import (
@@ -39,6 +39,9 @@ from app.database.repository import (
 from app.digest.scoring import ScoringInput, compute_importance
 from app.filters.pipeline import FilterPipeline, candidate_from_raw
 
+if TYPE_CHECKING:
+    from app.bot.delivery import DigestDeliveryBot
+
 log = get_logger("userbot")
 
 
@@ -62,6 +65,7 @@ class TelegramUserBot:
         session_path: str | None = None,
         *,
         enable_embeddings: bool = True,
+        feed_publisher: DigestDeliveryBot | None = None,
     ) -> None:
         settings = get_settings()
         self._settings = settings
@@ -70,6 +74,7 @@ class TelegramUserBot:
             and bool(settings.env.openrouter_api_key)
             and not settings.env.llm_disable_embeddings
         )
+        self._feed_publisher = feed_publisher
 
         if settings.env.tg_api_id is None or not settings.env.tg_api_hash:
             raise RuntimeError("TG_API_ID / TG_API_HASH must be set to start userbot")
@@ -263,6 +268,39 @@ class TelegramUserBot:
             candidate.message_id,
             score,
         )
+
+        # 4. Live-feed publish (best-effort; never blocks ingestion).
+        await self._maybe_publish_feed(candidate, score)
+
+    async def _maybe_publish_feed(self, candidate: Any, score: float) -> None:
+        """Forward an accepted message to the feed channel if configured.
+
+        The publisher is gated on:
+        - the bot wrapper being passed to the userbot,
+        - ``FEED_CHAT_ID`` being set,
+        - ``feed.enabled`` in YAML config,
+        - the candidate's importance ≥ ``feed.min_importance``.
+        """
+        publisher = self._feed_publisher
+        if publisher is None or not publisher.feed_chat_id:
+            return
+        feed_cfg = self._settings.app.feed
+        if not feed_cfg.enabled or score < feed_cfg.min_importance:
+            return
+        try:
+            await publisher.publish_to_feed(
+                channel=candidate.channel,
+                message_id=candidate.message_id,
+                text=candidate.text or candidate.cleaned_text or "",
+                max_text_length=feed_cfg.max_text_length,
+            )
+        except Exception as e:
+            log.warning(
+                "Feed publish swallowed exception for {}/{}: {}",
+                candidate.channel,
+                candidate.message_id,
+                e,
+            )
 
     # ------------------------------------------------------------------
     # Telethon helpers

@@ -183,12 +183,25 @@ digest:
   telegram_message_chunk_size: 3800
 
 # ---------------------------------------------------------------------------
+# Live feed — every accepted message is re-published to FEED_CHAT_ID
+# (a Telegram channel/group) with a hyperlink back to the original post.
+# Independent from the AI-summarised digest that goes to DIGEST_DM_CHAT_ID.
+# ---------------------------------------------------------------------------
+feed:
+  enabled: true
+  # Minimum importance score required to forward. 0.0 = everything that
+  # survives the filter pipeline. Raise this if the feed channel feels noisy.
+  min_importance: 0.0
+  # Per-message body length cap (Telegram caps at 4096; leave headroom).
+  max_text_length: 3500
+
+# ---------------------------------------------------------------------------
 # Scheduler — cron-like times in the configured TZ.
 # ---------------------------------------------------------------------------
 scheduler:
-  timezone: "Europe/Berlin"
-  morning_cron: "0 9 * * *"      # 09:00 every day
-  evening_cron: "0 21 * * *"     # 21:00 every day
+  timezone: "Europe/Moscow"
+  morning_cron: "0 8 * * *"      # 08:00 every day (Moscow time)
+  evening_cron: "0 23 * * *"     # 23:00 every day (Moscow time)
   # Optional housekeeping: prune messages older than N days. 0 = disabled.
   prune_messages_older_than_days: 30
   housekeeping_cron: "30 3 * * *"

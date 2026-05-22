@@ -232,7 +232,11 @@ class DigestGenerator:
             text = (m.cleaned_text or m.text or "").strip()
             if not text:
                 continue
-            line = f"[#{idx}] (channel={m.channel}, score={m.importance_score:.2f}) {text}"
+            link = f"https://t.me/{m.channel}/{m.message_id}"
+            line = (
+                f"[#{idx}] (channel={m.channel}, score={m.importance_score:.2f}, "
+                f"link={link}) {text}"
+            )
             if used + len(line) > max_chars:
                 lines.append("[…truncated…]")
                 break

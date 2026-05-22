@@ -1,3 +1,6 @@
+# Local dev scripts (one-shot smoke/login helpers, not part of the app).
+/scripts/
+
 # Python
 __pycache__/
 *.py[cod]

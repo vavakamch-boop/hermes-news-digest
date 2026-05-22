@@ -41,9 +41,23 @@ class EnvSettings(BaseSettings):
     tg_phone: str | None = Field(default=None, alias="TG_PHONE")
     tg_session_name: str = Field(default="hermes", alias="TG_SESSION_NAME")
 
-    # Delivery bot (aiogram)
+    # Delivery bot (aiogram).
+    #
+    # The system supports two delivery targets:
+    # - ``FEED_CHAT_ID``: a Telegram channel/group that receives every
+    #   accepted message as a real-time feed (with a hyperlink to the
+    #   original Telegram post). Optional.
+    # - ``DIGEST_DM_CHAT_ID``: where the bot delivers AI-generated
+    #   digests on a schedule. Typically the user's private chat id.
+    #
+    # ``DIGEST_CHAT_ID`` is kept as a legacy alias for the DM target so
+    # existing .env files continue to work.
     bot_token: str | None = Field(default=None, alias="BOT_TOKEN")
-    digest_chat_id: str | None = Field(default=None, alias="DIGEST_CHAT_ID")
+    digest_dm_chat_id: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("DIGEST_DM_CHAT_ID", "DIGEST_CHAT_ID"),
+    )
+    feed_chat_id: str | None = Field(default=None, alias="FEED_CHAT_ID")
 
     # LLM provider.
     #
@@ -138,11 +152,25 @@ class DigestConfig(BaseModel):
 
 
 class SchedulerConfig(BaseModel):
-    timezone: str = "Europe/Berlin"
-    morning_cron: str = "0 9 * * *"
-    evening_cron: str = "0 21 * * *"
+    timezone: str = "Europe/Moscow"
+    morning_cron: str = "0 8 * * *"
+    evening_cron: str = "0 23 * * *"
     prune_messages_older_than_days: int = 30
     housekeeping_cron: str = "30 3 * * *"
+
+
+class FeedConfig(BaseModel):
+    """Live-feed publisher: every accepted message is forwarded to a
+    Telegram channel with a hyperlink to the original post.
+    """
+
+    enabled: bool = True
+    # Minimum importance score required to forward to the feed channel.
+    # Defaults to 0.0 (everything that survives the filter pipeline).
+    min_importance: float = 0.0
+    # Per-message body length cap (chars). Telegram caps at 4096; we leave
+    # headroom for the header and the source link.
+    max_text_length: int = 3500
 
 
 class AppConfig(BaseModel):
@@ -154,6 +182,7 @@ class AppConfig(BaseModel):
     scoring: ScoringConfig = Field(default_factory=ScoringConfig)
     ai: AIConfig = Field(default_factory=AIConfig)
     digest: DigestConfig = Field(default_factory=DigestConfig)
+    feed: FeedConfig = Field(default_factory=FeedConfig)
     scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
 
     @field_validator("channels", mode="before")

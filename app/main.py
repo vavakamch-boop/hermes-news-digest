@@ -54,7 +54,7 @@ async def _run_worker() -> None:
         settings.app.scheduler.timezone,
     )
 
-    userbot = TelegramUserBot()
+    userbot = TelegramUserBot(feed_publisher=bot)
 
     stop_event = asyncio.Event()
 

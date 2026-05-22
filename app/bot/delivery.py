@@ -24,7 +24,11 @@ from aiogram.exceptions import TelegramRetryAfter
 from aiogram.filters import Command
 from aiogram.types import Message as TGMessage
 
-from app.bot.formatting import format_digest, split_for_telegram
+from app.bot.formatting import (
+    format_digest_for_telegram,
+    format_feed_item,
+    split_for_telegram,
+)
 from app.core.config import get_settings
 from app.core.logging import get_logger
 
@@ -34,6 +38,27 @@ if TYPE_CHECKING:
 log = get_logger("bot")
 
 
+def _parse_chat_id_list(raw: str | None) -> list[str]:
+    """Split a ``DIGEST_DM_CHAT_ID`` value into individual recipients.
+
+    Accepts a comma-, semicolon- or whitespace-separated string and
+    returns a deduplicated list preserving first-seen order. Empty
+    inputs yield an empty list.
+    """
+    if not raw:
+        return []
+    raw = raw.replace(";", ",").replace("\n", ",")
+    parts = [p.strip() for p in raw.split(",")]
+    seen: set[str] = set()
+    out: list[str] = []
+    for p in parts:
+        if not p or p in seen:
+            continue
+        seen.add(p)
+        out.append(p)
+    return out
+
+
 class DigestDeliveryBot:
     """Singleton bot wrapper used by the scheduler and the dispatcher."""
 
@@ -41,13 +66,24 @@ class DigestDeliveryBot:
         self,
         token: str | None = None,
         default_chat_id: str | None = None,
+        feed_chat_id: str | None = None,
     ) -> None:
         settings = get_settings().env
         self._token = token or settings.bot_token
-        self._chat_id = default_chat_id or settings.digest_chat_id
+        raw_dm = default_chat_id or settings.digest_dm_chat_id
+        self._chat_ids = _parse_chat_id_list(raw_dm)
+        self._feed_chat_id = feed_chat_id or settings.feed_chat_id
         self._bot: Bot | None = None
         self._dp: Dispatcher | None = None
         self._digest_factory: type[DigestGenerator] | None = None
+
+    @property
+    def feed_chat_id(self) -> str | None:
+        return self._feed_chat_id
+
+    @property
+    def dm_chat_ids(self) -> list[str]:
+        return list(self._chat_ids)
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -79,43 +115,102 @@ class DigestDeliveryBot:
         *,
         chat_id: str | None = None,
     ) -> None:
-        """Send a :class:`DigestResult` to Telegram."""
-        target = chat_id or self._chat_id
-        if not target:
-            raise RuntimeError("DIGEST_CHAT_ID is not configured")
+        """Send a :class:`DigestResult` to all configured DM recipients.
 
-        title_map = {
-            "morning": "Утренний дайджест",
-            "evening": "Вечерний дайджест",
-        }
-        title = (
-            f"{title_map.get(result.type, 'Дайджест')} · "
-            f"{result.window_start:%Y-%m-%d %H:%M}–{result.window_end:%H:%M} UTC"
-        )
-        full_message = format_digest(title, result.content)
+        ``chat_id`` overrides the configured recipient list with a single
+        target — useful for ad-hoc/manual digest deliveries.
+        """
+        targets = [chat_id] if chat_id else self._chat_ids
+        if not targets:
+            raise RuntimeError("DIGEST_DM_CHAT_ID is not configured")
+
+        full_message = format_digest_for_telegram(result)
 
         settings = get_settings().app.digest
         chunks = split_for_telegram(
             full_message, max_chunk=settings.telegram_message_chunk_size
         )
         log.info(
-            "Sending {} digest ({} chunks, {} chars) to {}",
+            "Sending {} digest ({} chunks, {} chars) to {} recipient(s): {}",
             result.type,
             len(chunks),
             len(full_message),
-            target,
+            len(targets),
+            ", ".join(targets),
         )
         bot = self._ensure_bot()
-        for chunk in chunks:
-            await self._send_with_retry(bot, target, chunk)
+        delivered = 0
+        for target in targets:
+            try:
+                for chunk in chunks:
+                    await self._send_with_retry(
+                        bot, target, chunk, disable_web_page_preview=True
+                    )
+                delivered += 1
+            except Exception as e:
+                # One unreachable recipient (e.g. user never sent /start)
+                # must not block delivery to the others.
+                log.error(
+                    "Digest delivery failed for {}: {} ({})",
+                    target,
+                    e.__class__.__name__,
+                    e,
+                )
+        if delivered == 0:
+            raise RuntimeError(
+                f"Digest could not be delivered to any of {len(targets)} recipients"
+            )
+
+    async def publish_to_feed(
+        self,
+        *,
+        channel: str,
+        message_id: int,
+        text: str,
+        max_text_length: int = 3500,
+    ) -> None:
+        """Republish a single source post to the live-feed channel.
+
+        Silently no-ops when ``FEED_CHAT_ID`` is not configured — the
+        feed publisher is optional and the digest path still works
+        without it.
+        """
+        target = self._feed_chat_id
+        if not target:
+            return
+        formatted = format_feed_item(
+            channel=channel,
+            message_id=message_id,
+            text=text,
+            max_text_length=max_text_length,
+        )
+        bot = self._ensure_bot()
+        try:
+            await self._send_with_retry(
+                bot, target, formatted, disable_web_page_preview=True
+            )
+        except Exception as e:
+            log.warning(
+                "Feed publish failed for {}/{}: {}", channel, message_id, e
+            )
 
     @staticmethod
-    async def _send_with_retry(bot: Bot, chat_id: str, text: str) -> None:
+    async def _send_with_retry(
+        bot: Bot,
+        chat_id: str,
+        text: str,
+        *,
+        disable_web_page_preview: bool = False,
+    ) -> None:
         """Send a single chunk, honouring Telegram's flood-wait."""
         attempts = 0
         while True:
             try:
-                await bot.send_message(chat_id=chat_id, text=text)
+                await bot.send_message(
+                    chat_id=chat_id,
+                    text=text,
+                    disable_web_page_preview=disable_web_page_preview,
+                )
                 return
             except TelegramRetryAfter as e:
                 attempts += 1
