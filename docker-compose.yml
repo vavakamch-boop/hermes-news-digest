@@ -30,7 +30,7 @@ services:
     ports:
       - "6379:6379"
 
-  app:
+  userbot:
     build:
       context: .
       dockerfile: docker/Dockerfile
@@ -50,8 +50,11 @@ services:
       - ./configs:/app/configs:ro
       - ./sessions:/app/sessions
       - ./logs:/app/logs
-    # Default command runs the worker. Use `docker compose run --rm app
-    # python -m app.main digest-once --kind morning` to trigger a digest.
+    # Default command runs the Telethon userbot daemon. The Hermes agent
+    # on the host invokes the `hermes-digest` CLI (also installed in this
+    # image) via its `terminal` tool to manage users/subscriptions and
+    # generate digests on demand.
+    command: ["hermes-userbot"]
 
 volumes:
   postgres-data:

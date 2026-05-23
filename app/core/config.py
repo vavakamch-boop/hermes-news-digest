@@ -41,23 +41,13 @@ class EnvSettings(BaseSettings):
     tg_phone: str | None = Field(default=None, alias="TG_PHONE")
     tg_session_name: str = Field(default="hermes", alias="TG_SESSION_NAME")
 
-    # Delivery bot (aiogram).
-    #
-    # The system supports two delivery targets:
-    # - ``FEED_CHAT_ID``: a Telegram channel/group that receives every
-    #   accepted message as a real-time feed (with a hyperlink to the
-    #   original Telegram post). Optional.
-    # - ``DIGEST_DM_CHAT_ID``: where the bot delivers AI-generated
-    #   digests on a schedule. Typically the user's private chat id.
-    #
-    # ``DIGEST_CHAT_ID`` is kept as a legacy alias for the DM target so
-    # existing .env files continue to work.
-    bot_token: str | None = Field(default=None, alias="BOT_TOKEN")
-    digest_dm_chat_id: str | None = Field(
-        default=None,
-        validation_alias=AliasChoices("DIGEST_DM_CHAT_ID", "DIGEST_CHAT_ID"),
-    )
-    feed_chat_id: str | None = Field(default=None, alias="FEED_CHAT_ID")
+    # NOTE — there used to be ``BOT_TOKEN`` / ``DIGEST_DM_CHAT_ID`` /
+    # ``FEED_CHAT_ID`` fields here. After the project was refactored to
+    # live as a Hermes Skill, delivery is owned by Hermes' messaging
+    # gateway and the per-user target is resolved from the ``users``
+    # table. The old vars are intentionally not declared so leftover
+    # values in stale ``.env`` files don't silently keep an unused
+    # aiogram bot alive.
 
     # LLM provider.
     #
@@ -96,7 +86,7 @@ class EnvSettings(BaseSettings):
         default="configs/config.yaml", alias="HERMES_CONFIG"
     )
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")
-    tz: str = Field(default="Europe/Berlin", alias="TZ")
+    tz: str = Field(default="Europe/Moscow", alias="TZ")
 
 
 # ---------------------------------------------------------------------------

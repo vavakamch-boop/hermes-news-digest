@@ -1,48 +1,65 @@
-"""Telethon userbot that listens to the configured channels.
+"""Telethon userbot that listens to the channels stored in the DB.
 
 For each new message we:
+
 1. Build a :class:`Candidate` (cleans the text, extracts metadata).
 2. Run the synchronous filter pipeline.
 3. Run fuzzy + embedding deduplication against recent messages.
 4. Compute an importance score.
 5. Persist the message (and metadata) in Postgres.
 
-The client auto-reconnects via Telethon's built-in resilience plus an outer
-supervisor coroutine that restarts the connection after fatal errors.
+The set of channels we listen to is sourced from the ``channels`` table
+at startup. The CLI publishes ``channels.add`` / ``channels.remove``
+events on the ``hermes:channels`` Redis channel; the userbot reacts to
+them live (joining/leaving public channels via Telethon and updating its
+in-memory allowlist) so the operator never has to restart the daemon
+after a subscription change.
+
+The client auto-reconnects via Telethon's built-in resilience plus an
+outer supervisor coroutine that restarts the connection after fatal
+errors.
 """
 
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Any
+import json
+from typing import Any
 
 from telethon import TelegramClient, events
 from telethon.errors import (
     AuthKeyDuplicatedError,
     AuthKeyUnregisteredError,
+    ChannelPrivateError,
     FloodWaitError,
     RPCError,
+    UsernameInvalidError,
+    UsernameNotOccupiedError,
 )
+from telethon.tl.functions.channels import JoinChannelRequest
 from telethon.tl.types import Message as TLMessage
 
 from app.ai.embeddings import embed_texts
 from app.ai.openrouter import OpenRouterClient
 from app.core.config import get_settings
 from app.core.logging import get_logger
+from app.core.redis_client import get_redis
 from app.database.base import session_scope
 from app.database.repository import (
     get_candidates_for_dedup,
+    list_active_channel_usernames,
     mark_filtered,
+    normalize_channel_username,
     update_scoring,
+    upsert_channel,
     upsert_message,
 )
 from app.digest.scoring import ScoringInput, compute_importance
 from app.filters.pipeline import FilterPipeline, candidate_from_raw
 
-if TYPE_CHECKING:
-    from app.bot.delivery import DigestDeliveryBot
-
 log = get_logger("userbot")
+
+CHANNEL_EVENTS_KEY = "hermes:channels"
 
 
 class TelegramUserBot:
@@ -65,7 +82,6 @@ class TelegramUserBot:
         session_path: str | None = None,
         *,
         enable_embeddings: bool = True,
-        feed_publisher: DigestDeliveryBot | None = None,
     ) -> None:
         settings = get_settings()
         self._settings = settings
@@ -74,7 +90,6 @@ class TelegramUserBot:
             and bool(settings.env.openrouter_api_key)
             and not settings.env.llm_disable_embeddings
         )
-        self._feed_publisher = feed_publisher
 
         if settings.env.tg_api_id is None or not settings.env.tg_api_hash:
             raise RuntimeError("TG_API_ID / TG_API_HASH must be set to start userbot")
@@ -91,8 +106,12 @@ class TelegramUserBot:
         )
         self._filters = FilterPipeline(settings.app)
         self._openrouter: OpenRouterClient | None = None
-        self._channels = [c.username for c in settings.app.channels]
+        # ``_known_channels`` is the live in-memory allowlist of channel
+        # usernames (lowercased) we accept messages from. It is reloaded
+        # from the DB on startup and mutated by ``_handle_channel_event``.
+        self._known_channels: set[str] = set()
         self._stop_event = asyncio.Event()
+        self._listener_task: asyncio.Task[None] | None = None
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -100,26 +119,147 @@ class TelegramUserBot:
     async def start(self) -> None:
         """Connect, register handlers, and run until ``stop()`` is called."""
         await self._client.start(phone=self._settings.env.tg_phone or None)
-        log.info("Telethon connected (user={} channels={})",
-                 (await self._client.get_me()).id, self._channels)
 
-        @self._client.on(events.NewMessage(chats=self._channels or None))
+        # Load the current allowlist from the DB. We intentionally subscribe
+        # to *all* dialogs (no ``chats=`` filter) and filter in the handler
+        # so new channels added at runtime via ``channels add`` are picked
+        # up without re-registering the handler.
+        await self._reload_channels_from_db()
+        log.info(
+            "Telethon connected (user={} channels={})",
+            (await self._client.get_me()).id,
+            sorted(self._known_channels),
+        )
+
+        @self._client.on(events.NewMessage())
         async def _on_new_message(event: events.NewMessage.Event) -> None:
             try:
                 await self._handle_event(event)
             except Exception as e:
                 log.exception("Failed to handle message: {}", e)
 
+        self._listener_task = asyncio.create_task(
+            self._listen_for_channel_events(), name="channel-events"
+        )
+
         # Supervisor loop: stay connected, log reconnects, exit on stop_event.
         await self._supervise()
 
     async def stop(self) -> None:
         self._stop_event.set()
+        if self._listener_task is not None:
+            self._listener_task.cancel()
+            try:
+                await self._listener_task
+            except (asyncio.CancelledError, Exception):
+                pass
+            self._listener_task = None
         if self._openrouter is not None:
             await self._openrouter.aclose()
             self._openrouter = None
         if self._client.is_connected():
             await self._client.disconnect()
+
+    # ------------------------------------------------------------------
+    # Channel allowlist & hot-reload
+    # ------------------------------------------------------------------
+    async def _reload_channels_from_db(self) -> None:
+        async with session_scope() as session:
+            names = await list_active_channel_usernames(session)
+        self._known_channels = {n.lower() for n in names}
+
+    async def _listen_for_channel_events(self) -> None:
+        """Subscribe to Redis pub/sub for ``channels.add``/``channels.remove``.
+
+        Each event payload is a JSON object like
+        ``{"action": "add", "username": "sotaproject"}``. We update the
+        in-memory allowlist and, for ``add``, attempt to ``JoinChannel``
+        so the userbot starts receiving messages immediately.
+        """
+        try:
+            redis = get_redis()
+        except Exception as e:
+            log.warning("Redis unavailable; channel hot-reload disabled ({})", e)
+            return
+
+        pubsub = redis.pubsub()
+        try:
+            await pubsub.subscribe(CHANNEL_EVENTS_KEY)
+            log.info("Subscribed to {} for channel hot-reload", CHANNEL_EVENTS_KEY)
+            while not self._stop_event.is_set():
+                msg = await pubsub.get_message(
+                    ignore_subscribe_messages=True, timeout=1.0
+                )
+                if msg is None:
+                    continue
+                try:
+                    payload = json.loads(msg.get("data") or "{}")
+                except (ValueError, TypeError):
+                    log.warning("Ignoring malformed channel event: {}", msg)
+                    continue
+                await self._handle_channel_event(payload)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.warning("Channel event listener stopped: {}", e)
+        finally:
+            try:
+                await pubsub.unsubscribe(CHANNEL_EVENTS_KEY)
+                await pubsub.close()
+            except Exception:
+                pass
+
+    async def _handle_channel_event(self, payload: dict[str, Any]) -> None:
+        action = (payload.get("action") or "").lower()
+        username = normalize_channel_username(payload.get("username") or "")
+        if not username:
+            return
+        if action == "add":
+            self._known_channels.add(username.lower())
+            joined = await self._try_join_channel(username)
+            log.info(
+                "Channel event: add @{} (joined_by_userbot={})", username, joined
+            )
+        elif action == "remove":
+            self._known_channels.discard(username.lower())
+            log.info("Channel event: remove @{}", username)
+        elif action == "reload":
+            await self._reload_channels_from_db()
+            log.info(
+                "Channel event: reload — allowlist now {}",
+                sorted(self._known_channels),
+            )
+
+    async def _try_join_channel(self, username: str) -> bool:
+        """Best-effort ``JoinChannel``. Returns whether the userbot is now a
+        member of the channel.
+
+        Already-joined / private / nonexistent channels are swallowed and
+        logged so a bad ``channels add`` never crashes the daemon.
+        """
+        try:
+            await self._client(JoinChannelRequest(username))
+        except FloodWaitError as e:
+            log.warning("FloodWait while joining @{}: {}s", username, e.seconds)
+            return False
+        except (
+            ChannelPrivateError,
+            UsernameInvalidError,
+            UsernameNotOccupiedError,
+        ) as e:
+            log.warning("Cannot join @{}: {}", username, e.__class__.__name__)
+            return False
+        except RPCError as e:
+            # ``USER_ALREADY_PARTICIPANT`` / similar — already a member.
+            log.debug("Join @{} RPC: {}", username, e)
+        except Exception as e:
+            log.warning("Unexpected join error for @{}: {}", username, e)
+            return False
+        async with session_scope() as session:
+            await upsert_channel(
+                session, username=username, joined_by_userbot=True
+            )
+        return True
 
     async def _supervise(self) -> None:
         """Outer-loop reconnect/backoff in case Telethon's auto-reconnect
@@ -154,6 +294,11 @@ class TelegramUserBot:
             return
 
         channel = await self._resolve_channel_name(event)
+        # Filter against the live allowlist. Without this the userbot would
+        # ingest *every* chat the underlying TG account is a member of,
+        # which would dilute the digest with personal/work messages.
+        if channel.lower() not in self._known_channels:
+            return
         candidate = candidate_from_raw(
             channel=channel,
             message_id=msg.id,
@@ -198,6 +343,19 @@ class TelegramUserBot:
 
         # 2. Duplicate detection (fuzzy + semantic).
         await self._dedup_and_score(obj.id, candidate)
+
+        # 3. Touch ``channels.last_seen_at`` opportunistically — the CLI
+        #    surfaces it in ``stats`` so the operator can spot a silent
+        #    channel quickly.
+        try:
+            async with session_scope() as session:
+                await upsert_channel(
+                    session,
+                    username=candidate.channel,
+                    is_active=True,
+                )
+        except Exception:  # never block ingestion on bookkeeping
+            pass
 
     async def _dedup_and_score(self, message_pk: int, candidate: Any) -> None:
         settings = self._settings.app
@@ -268,39 +426,6 @@ class TelegramUserBot:
             candidate.message_id,
             score,
         )
-
-        # 4. Live-feed publish (best-effort; never blocks ingestion).
-        await self._maybe_publish_feed(candidate, score)
-
-    async def _maybe_publish_feed(self, candidate: Any, score: float) -> None:
-        """Forward an accepted message to the feed channel if configured.
-
-        The publisher is gated on:
-        - the bot wrapper being passed to the userbot,
-        - ``FEED_CHAT_ID`` being set,
-        - ``feed.enabled`` in YAML config,
-        - the candidate's importance ≥ ``feed.min_importance``.
-        """
-        publisher = self._feed_publisher
-        if publisher is None or not publisher.feed_chat_id:
-            return
-        feed_cfg = self._settings.app.feed
-        if not feed_cfg.enabled or score < feed_cfg.min_importance:
-            return
-        try:
-            await publisher.publish_to_feed(
-                channel=candidate.channel,
-                message_id=candidate.message_id,
-                text=candidate.text or candidate.cleaned_text or "",
-                max_text_length=feed_cfg.max_text_length,
-            )
-        except Exception as e:
-            log.warning(
-                "Feed publish swallowed exception for {}/{}: {}",
-                candidate.channel,
-                candidate.message_id,
-                e,
-            )
 
     # ------------------------------------------------------------------
     # Telethon helpers

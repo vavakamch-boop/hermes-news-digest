@@ -27,6 +27,7 @@ from app.database.base import session_scope
 from app.database.models import Message
 from app.database.repository import (
     get_recent_messages,
+    get_recent_messages_for_user,
     insert_summary,
     log_api_cost,
 )
@@ -37,7 +38,11 @@ log = get_logger("digest")
 
 @dataclass(slots=True)
 class DigestResult:
-    """Result of running a digest."""
+    """Result of running a digest.
+
+    ``user_id`` is the Hermes user the digest was personalised for, or
+    ``None`` for the global / un-personalised variant.
+    """
 
     type: str
     content: str
@@ -46,6 +51,7 @@ class DigestResult:
     source_message_count: int
     cost_usd: float
     model: str
+    user_id: int | None = None
 
 
 class DigestGenerator:
@@ -77,7 +83,12 @@ class DigestGenerator:
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
-    async def morning(self, *, now: datetime | None = None) -> DigestResult:
+    async def morning(
+        self,
+        *,
+        now: datetime | None = None,
+        user_id: int | None = None,
+    ) -> DigestResult:
         settings = get_settings().app
         end = now or datetime.now(UTC)
         start = end - timedelta(hours=settings.digest.morning_lookback_hours)
@@ -87,9 +98,15 @@ class DigestGenerator:
             window_end=end,
             prompt_template=MORNING_USER_PROMPT,
             include_trends=False,
+            user_id=user_id,
         )
 
-    async def evening(self, *, now: datetime | None = None) -> DigestResult:
+    async def evening(
+        self,
+        *,
+        now: datetime | None = None,
+        user_id: int | None = None,
+    ) -> DigestResult:
         settings = get_settings().app
         end = now or datetime.now(UTC)
         start = end - timedelta(hours=settings.digest.evening_lookback_hours)
@@ -99,6 +116,7 @@ class DigestGenerator:
             window_end=end,
             prompt_template=EVENING_USER_PROMPT,
             include_trends=True,
+            user_id=user_id,
         )
 
     # ------------------------------------------------------------------
@@ -112,6 +130,7 @@ class DigestGenerator:
         window_end: datetime,
         prompt_template: str,
         include_trends: bool,
+        user_id: int | None = None,
     ) -> DigestResult:
         full_settings = get_settings()
         settings = full_settings.app
@@ -121,14 +140,25 @@ class DigestGenerator:
         chat_model = full_settings.env.llm_chat_model or ai_cfg.chat_model
 
         async with session_scope() as session:
-            messages: Sequence[Message] = await get_recent_messages(
-                session,
-                since=window_start,
-                until=window_end,
-                include_filtered=False,
-                min_importance=settings.scoring.digest_threshold,
-                limit=cfg.max_messages_per_digest,
-            )
+            if user_id is None:
+                messages: Sequence[Message] = await get_recent_messages(
+                    session,
+                    since=window_start,
+                    until=window_end,
+                    include_filtered=False,
+                    min_importance=settings.scoring.digest_threshold,
+                    limit=cfg.max_messages_per_digest,
+                )
+            else:
+                messages = await get_recent_messages_for_user(
+                    session,
+                    user_id=user_id,
+                    since=window_start,
+                    until=window_end,
+                    include_filtered=False,
+                    min_importance=settings.scoring.digest_threshold,
+                    limit=cfg.max_messages_per_digest,
+                )
 
         log.info(
             "Building {} digest: {} -> {} ({} messages)",
@@ -144,7 +174,14 @@ class DigestGenerator:
                 "Существенных новостей за этот период не зафиксировано."
             )
             await self._persist_summary(
-                digest_type, empty, window_start, window_end, 0, 0.0, chat_model
+                digest_type,
+                empty,
+                window_start,
+                window_end,
+                0,
+                0.0,
+                chat_model,
+                user_id=user_id,
             )
             return DigestResult(
                 type=digest_type,
@@ -154,6 +191,7 @@ class DigestGenerator:
                 source_message_count=0,
                 cost_usd=0.0,
                 model=chat_model,
+                user_id=user_id,
             )
 
         messages_block = self._format_messages_block(
@@ -207,6 +245,7 @@ class DigestGenerator:
             cost,
             chat_model,
             usage=usage,
+            user_id=user_id,
         )
 
         return DigestResult(
@@ -217,6 +256,7 @@ class DigestGenerator:
             source_message_count=len(messages),
             cost_usd=cost,
             model=chat_model,
+            user_id=user_id,
         )
 
     # ------------------------------------------------------------------
@@ -281,6 +321,7 @@ class DigestGenerator:
         model: str,
         *,
         usage: dict[str, int] | None = None,
+        user_id: int | None = None,
     ) -> None:
         async with session_scope() as session:
             await insert_summary(
@@ -292,6 +333,7 @@ class DigestGenerator:
                 source_count=source_count,
                 cost_usd=cost,
                 model=model,
+                user_id=user_id,
             )
             if usage:
                 await log_api_cost(

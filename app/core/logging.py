@@ -1,8 +1,8 @@
 """Centralised logging configuration powered by Loguru.
 
-Replaces stdlib ``logging`` handlers so libraries (SQLAlchemy, aiogram,
-APScheduler, Telethon …) all flow into the same Loguru sink with consistent
-formatting and structured fields.
+Replaces stdlib ``logging`` handlers so libraries (SQLAlchemy, Telethon,
+httpx) all flow into the same Loguru sink with consistent formatting
+and structured fields.
 """
 
 from __future__ import annotations
@@ -91,8 +91,6 @@ def configure_logging(
     logging.basicConfig(handlers=[_InterceptHandler()], level=0, force=True)
     for name in (
         "telethon",
-        "aiogram",
-        "apscheduler",
         "sqlalchemy.engine",
         "httpx",
         "asyncio",

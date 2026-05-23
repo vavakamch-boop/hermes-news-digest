@@ -1,6 +1,7 @@
 # Hermes News Digest
 
-Production-ready Telegram channel monitoring and AI digest generator.
+A Telegram news monitor and per-user AI-digest engine, packaged as a
+[**Hermes Agent**](https://hermes-agent.nousresearch.com/) **Skill**.
 
 The system:
 
@@ -9,25 +10,30 @@ The system:
 - filters noise (length, ads, memes, fuzzy + semantic duplicates),
 - stores everything in **PostgreSQL** with importance scoring and
   embeddings,
-- generates **morning (09:00)** and **evening (21:00)** digests through an
-  LLM (**OpenRouter**),
-- delivers digests to Telegram through an **aiogram** bot,
-- runs autonomously 24/7 on a single VPS via Docker Compose.
+- exposes a CLI (`hermes-digest`) that **Hermes invokes** to manage
+  per-user subscriptions and generate inline-hyperlinked digests on
+  demand.
+
+Hermes itself owns the user-facing UX: it routes the conversation
+between user and CLI on Telegram / Discord / Slack / etc., schedules
+recurring digests via natural-language cron, and relays the rendered
+HTML through its messaging gateway. We don't ship a bot or a scheduler
+— Hermes does.
 
 ```
-Telegram Channels
+Telegram channels
    ↓
-Telethon Userbot   ←──── auto-reconnect, FloodWait-aware
+Telethon userbot   ←──── auto-reconnect, FloodWait-aware, hot-reload via Redis pub/sub
    ↓
-Filtering Layer    ←──── length, regex, fuzzy (rapidfuzz), embeddings (OpenRouter)
+Filtering pipeline ←──── length, regex, fuzzy (rapidfuzz), embeddings
    ↓
-PostgreSQL         ←──── messages + summaries + api_cost_log (SQLAlchemy 2.x)
+PostgreSQL         ←──── messages + users + channels + user_subscriptions + summaries
    ↓
-Hermes AI Agent    ←──── OpenRouter chat completions
+hermes-digest CLI  ←──── `digest --kind morning|evening|now --format html`
    ↓
-Digest Generator   ←──── trend detection, cluster summarization
+Hermes agent       ←──── messaging gateway, natural-language cron, per-user routing
    ↓
-Telegram Bot       ←──── aiogram, MarkdownV2, long-message splitter
+User in Telegram
 ```
 
 ---
@@ -36,11 +42,10 @@ Telegram Bot       ←──── aiogram, MarkdownV2, long-message splitter
 
 - Python 3.11+, asyncio-first
 - Telethon (userbot listener)
-- aiogram 3.x (delivery bot)
 - SQLAlchemy 2.x + asyncpg (Postgres)
-- Redis (state / coalescing)
-- APScheduler (09:00 / 21:00 cron)
-- OpenRouter API (chat + embeddings)
+- Redis (channel-allowlist pub/sub for the userbot)
+- OpenAI-compatible LLM (OpenRouter, Ollama Cloud, vLLM, …)
+- Click (CLI surface for the Hermes Skill)
 - Loguru, tenacity, rapidfuzz, numpy
 - Docker + docker-compose
 
@@ -49,97 +54,152 @@ Telegram Bot       ←──── aiogram, MarkdownV2, long-message splitter
 ## Project layout
 
 ```
-project/
+hermes-news-digest/
 ├── app/
 │   ├── core/          # config (env + YAML), logging, Redis
-│   ├── telegram/      # Telethon userbot
+│   ├── telegram/      # Telethon userbot daemon
 │   ├── filters/       # cleaner, length, ad/meme regex, fuzzy + semantic dedup
-│   ├── ai/            # OpenRouter client, prompts, embeddings
-│   ├── digest/        # scoring, trend detection, generator
-│   ├── database/      # SQLAlchemy base, models, repository
-│   ├── scheduler/     # APScheduler jobs
-│   ├── bot/           # aiogram delivery bot, Markdown formatting
-│   └── main.py        # entrypoint (worker / digest-once / run-bot)
+│   ├── ai/            # OpenRouter-style client, prompts, embeddings
+│   ├── digest/        # scoring, trend detection, per-user generator
+│   ├── database/      # SQLAlchemy base, models (User/Channel/Subscription), repo, seed
+│   ├── bot/           # digest HTML formatter (no Telegram delivery — Hermes owns it)
+│   ├── cli.py         # `hermes-digest` CLI — the contract Hermes invokes
+│   └── main.py        # `hermes-userbot` daemon entrypoint
+├── hermes-skill/
+│   ├── SKILL.md       # Hermes Skill manifest + procedure
+│   └── references/    # configuration.md, troubleshooting.md
 ├── configs/
 │   └── config.example.yaml
 ├── docker/
-│   ├── Dockerfile
-│   └── entrypoint.sh
-├── logs/
+│   └── Dockerfile
 ├── tests/
 ├── docker-compose.yml
 ├── pyproject.toml
-├── requirements.txt / requirements-dev.txt
 └── .env.example
 ```
 
 ---
 
-## Quick start (Docker)
+## Integration with Hermes Agent
 
-1. Clone the repo, copy environment templates:
+The repo ships a self-contained Hermes [Skill][skill] under
+[`hermes-skill/`](hermes-skill/SKILL.md). Once installed, Hermes will
+recognise news-related intents in conversation and call our CLI through
+its `terminal` tool:
 
-   ```bash
-   cp .env.example .env
-   cp configs/config.example.yaml configs/config.yaml
-   ```
+| User says | Hermes runs |
+| --- | --- |
+| "подпиши меня на @meduzalive" | `hermes-digest channels add $USER_CHAT_ID @meduzalive --json` |
+| "убери @bbcrussian" | `hermes-digest channels remove $USER_CHAT_ID @bbcrussian --json` |
+| "какие каналы я читаю?" | `hermes-digest channels list $USER_CHAT_ID --json` |
+| "пришли утренний дайджест" | `hermes-digest digest $USER_CHAT_ID --kind morning --format html` |
+| "каждое утро в 8" | Hermes' built-in cron runs the same `digest` command on schedule. |
 
-2. Fill in `.env`:
+The Skill documents the full command surface and the pitfalls Hermes
+needs to know about; see [hermes-skill/SKILL.md](hermes-skill/SKILL.md).
 
-   | Variable | Description |
-   |---|---|
-   | `TG_API_ID` / `TG_API_HASH` / `TG_PHONE` | Telethon userbot credentials ([my.telegram.org/apps](https://my.telegram.org/apps)) |
-   | `BOT_TOKEN` | Token from `@BotFather` |
-   | `DIGEST_CHAT_ID` | Where to deliver digests (chat id / `@channel`) |
-   | `OPENROUTER_API_KEY` | LLM bearer token (works for any OpenAI-compatible provider) |
-   | `LLM_BASE_URL` | LLM endpoint (default OpenRouter; e.g. `https://ollama.com/v1` for Ollama Cloud) |
-   | `LLM_CHAT_MODEL` | Chat model (default `openai/gpt-4o-mini`; e.g. `gpt-oss:120b-cloud`) |
-   | `LLM_DISABLE_EMBEDDINGS` | `true` to skip embedding-based dedup (e.g. for Ollama Cloud) |
-   | `DATABASE_URL` | `postgresql+asyncpg://hermes:hermes@postgres:5432/hermes` |
-   | `REDIS_URL` | `redis://redis:6379/0` |
-
-3. Edit `configs/config.yaml` to list the channels, keywords, scoring
-   weights, and scheduler cron.
-
-4. One-time Telethon login. The userbot needs an interactive login the
-   first time so it can store the session file under `sessions/`:
-
-   ```bash
-   docker compose run --rm app python -m app.main worker
-   # Enter phone code (and 2FA password if configured), then Ctrl+C.
-   # The session is now persisted in ./sessions/.
-   ```
-
-5. Start everything:
-
-   ```bash
-   docker compose up -d
-   docker compose logs -f app
-   ```
-
-The worker boots, ensures the schema, starts APScheduler, opens the
-Telethon connection, and stays online. Morning digests fire at 09:00 and
-evening digests at 21:00 in the configured timezone (default
-`Europe/Berlin`).
+[skill]: https://hermes-agent.nousresearch.com/
 
 ---
 
-## Manual triggers
+## Quick start (Docker + Hermes)
 
-- Ad-hoc digest (one-shot):
+### 1. On the VPS — bring up the ingestion side
 
-  ```bash
-  docker compose run --rm app python -m app.main digest-once --kind morning
-  docker compose run --rm app python -m app.main digest-once --kind evening
-  ```
+```bash
+git clone https://github.com/vavakamch-boop/hermes-news-digest.git
+cd hermes-news-digest
+cp .env.example .env
+cp configs/config.example.yaml configs/config.yaml
+# Edit .env with your TG_*, OPENROUTER_API_KEY, LLM_BASE_URL, LLM_CHAT_MODEL.
+docker compose up -d postgres redis
+```
 
-- Slash commands via the delivery bot. Run a second container in polling
-  mode and message your bot:
+The very first Telethon login needs to be interactive:
 
-  ```bash
-  docker compose run --rm app python -m app.main run-bot
-  # In Telegram: /status, /digest_morning, /digest_evening
-  ```
+```bash
+docker compose run --rm userbot hermes-userbot
+# enter the SMS code, then 2FA password if you have one
+# wait for "Telethon connected", then Ctrl+C
+docker compose up -d userbot
+```
+
+The `userbot` service now persists `sessions/hermes.session` and stays
+online; channels are seeded into the DB from `configs/config.yaml` on
+the very first run.
+
+### 2. Install the CLI where Hermes can find it
+
+Hermes invokes `hermes-digest` via its `terminal` tool, so the binary
+needs to be on `PATH` in the Hermes process' environment. Two common
+setups:
+
+- **Same machine, host venv** — `pip install /opt/hermes-news-digest`
+  (or `-e .` if you want hot-reloading during development).
+- **Same machine, docker compose `exec`** — wrap the call:
+  `docker compose exec userbot hermes-digest …`. The Skill assumes
+  `hermes-digest` is on PATH; either swap the binary name in
+  `SKILL.md` or symlink a wrapper script.
+
+Verify:
+
+```bash
+hermes-digest --help
+hermes-digest bootstrap --json
+```
+
+### 3. Install the Skill
+
+Copy the bundled skill into Hermes' skill directory and ask Hermes to
+reload:
+
+```bash
+cp -r hermes-skill ~/.hermes/skills/telegram-news-monitor
+# or wherever your Hermes deployment loads skills from
+```
+
+Restart / reload Hermes. The next time a user says "подпиши меня на
+@meduzalive" Hermes will pick up the Skill and run the right CLI
+command.
+
+### 4. Schedule the morning / evening digest
+
+Tell Hermes once, in natural language:
+
+> Every morning at 08:00 Europe/Moscow, run
+> `hermes-digest digest <my_chat_id> --kind morning --format html`
+> and send the output to me on Telegram with HTML parse mode and link
+> previews disabled.
+
+Hermes will store the schedule in its own cron and deliver the result
+through its Telegram gateway. There is no scheduling code on our side.
+
+---
+
+## Manual triggers (without Hermes)
+
+The CLI is fully usable standalone:
+
+```bash
+# Register yourself (only needs to happen once)
+hermes-digest user register 255767649 --tz Europe/Moscow --json
+
+# Subscribe to channels
+hermes-digest channels add 255767649 @meduzalive --json
+hermes-digest channels add 255767649 @bbcrussian --json
+hermes-digest channels list 255767649 --json
+
+# Produce a digest right now (HTML, ready to paste into Telegram)
+hermes-digest digest 255767649 --kind now --format html
+
+# JSON form (Hermes consumes this when it wants to react to the digest)
+hermes-digest digest 255767649 --kind morning --format json | jq
+```
+
+All commands accept `--json` (or `--format json` for `digest`) to emit a
+machine-readable payload with stable keys. Errors set exit code 1 and
+emit `{"ok": false, "error": "<code>", "message": "<human>"}` so Hermes
+can branch on the result.
 
 ---
 
@@ -147,40 +207,58 @@ evening digests at 21:00 in the configured timezone (default
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
-pip install -r requirements-dev.txt
+pip install -e ".[dev]" aiosqlite
 cp .env.example .env
 cp configs/config.example.yaml configs/config.yaml
 
-# Run lint / tests
+# Lint + tests
 ruff check .
 pytest -q
 
 # Boot only the infra
 docker compose up -d postgres redis
-# Run the worker on your host
-python -m app.main worker
+# Run the userbot on your host
+hermes-userbot
 ```
 
 ---
 
 ## How it works
 
+### Per-user subscriptions
+
+Three tables back the multi-tenant model:
+
+- `users (tg_chat_id PK, timezone, paused, …)`
+- `channels (id PK, username UNIQUE, weight, is_active, joined_by_userbot, …)`
+- `user_subscriptions (user_id FK, channel_id FK, PK)`
+
+The userbot subscribes to the **union** of channels across all users
+(MTProto pushes are free, sharing a session is mandatory), then the
+per-user query in `get_recent_messages_for_user` joins against
+`user_subscriptions` so each digest contains only that user's channels.
+Adding a channel publishes a JSON event to Redis (`hermes:channels`);
+the userbot listens on that pub/sub channel and hot-joins the new
+channel through `JoinChannelRequest` without a restart.
+
 ### Filtering pipeline
 
-1. `app.filters.cleaner.clean_text` strips URLs, mentions, hashtags, emoji,
-   normalizes whitespace.
-2. `FilterPipeline.synchronous_check` rejects messages that are too short,
-   media-only, or match ad/meme regex from the YAML config.
-3. `FilterPipeline.is_fuzzy_duplicate` uses `rapidfuzz.token_set_ratio`
-   against the last 24h of accepted messages.
-4. `FilterPipeline.is_semantic_duplicate` compares OpenRouter embeddings
-   via cosine similarity (default threshold `0.92`).
+1. `app.filters.cleaner.clean_text` strips URLs, mentions, hashtags,
+   emoji, normalises whitespace.
+2. `FilterPipeline.synchronous_check` rejects too-short, media-only,
+   ad/meme posts (regex configured in YAML).
+3. `FilterPipeline.is_fuzzy_duplicate` uses
+   `rapidfuzz.token_set_ratio` against the last 24h of accepted
+   messages.
+4. `FilterPipeline.is_semantic_duplicate` compares OpenRouter
+   embeddings via cosine similarity (default threshold `0.92`). Skipped
+   when `LLM_DISABLE_EMBEDDINGS=true` (e.g. Ollama Cloud).
 
 ### Importance scoring
 
 ```
 importance = keyword_weight   (capped, configurable per keyword)
-           + channel_weight   (per-channel from YAML)
+           + channel_weight   (per-channel from YAML / DB)
            + views_score      (log1p-normalised, ∈ [0, 1])
            + reactions_score  (forwards + reactions, log1p-normalised)
            + ai_relevance     (0..1 from the LLM, multiplied by ai_weight)
@@ -188,32 +266,23 @@ importance = keyword_weight   (capped, configurable per keyword)
 
 Only messages above `scoring.digest_threshold` reach the digest prompt.
 
-### Digest prompt
+### Digest formatting
 
-The system prompt (see `app/ai/prompts.py`) instructs the model to:
-
-> Ignore ads/memes/spam, merge duplicates, focus on real news, and emit
-> sections **Главное / AI / Crypto / Арбитраж / Signals** — max 2 sentences
-> each.
-
-The evening prompt additionally asks for trends, repeating topics, and
-market signals. We provide a precomputed trend/cluster block (rapidfuzz +
-embedding centroids) as extra context to keep the model grounded.
-
-### Delivery
-
-The delivery bot wraps each digest with a bold MarkdownV2 title, splits on
-paragraph boundaries so that no chunk exceeds the configured 3800-char
-window (Telegram's hard limit is 4096), and honours `TelegramRetryAfter`.
+The system prompt asks the LLM to emit Markdown-ish bullets with
+**inline anchors** — the source link is wrapped around 2–4 meaningful
+words inside the bullet, not appended as `@channel` at the end. The
+post-processor (`app/bot/formatting.py`) renders that into HTML, caps
+sources per bullet at 3, deduplicates same-channel anchors, and strips
+"Источник"/"Подробнее"/"src" garbage anchors. Hermes is expected to send
+the result with `parse_mode=HTML` and `disable_web_page_preview=true`.
 
 ### Logging & cost accounting
 
 - Loguru with daily-rotated file sinks under `logs/` plus stderr.
 - Every LLM call is recorded in `api_cost_log` with token counts and an
-  estimated USD cost (best-effort fallback pricing table; replace with the
-  authoritative numbers from your OpenRouter dashboard).
-- Telethon, aiogram, SQLAlchemy, and APScheduler logs are routed into the
-  same sink.
+  estimated USD cost (best-effort fallback pricing; replace with your
+  provider's authoritative numbers).
+- Telethon and SQLAlchemy logs are routed into the same sink.
 
 ---
 
@@ -223,23 +292,25 @@ window (Telegram's hard limit is 4096), and honours `TelegramRetryAfter`.
 pytest -q
 ```
 
-The tests cover the deterministic core: text cleaning, filter pipeline,
-scoring, formatting/splitting, config loader. They do **not** hit Telegram
-or OpenRouter — both are abstracted behind injectable clients.
+The suite covers the deterministic core: cleaner, filters, scoring,
+formatting, config loader, repository CRUD, CLI contract, and the
+Hermes Skill frontmatter. It does **not** hit Telegram or the LLM —
+both are abstracted behind injectable clients.
 
 ---
 
 ## Roadmap
 
-- Drop-in `pgvector` migration for `messages.embedding` (the column is
-  already JSON-typed for portability; a migration script can convert to
-  `vector(N)` and add an IVFFLAT index).
-- Alembic migrations (currently `init_db` does `create_all`).
-- `gpt-5`-class summaries with structured output + cost-aware fallback.
-- HTTP healthcheck endpoint for orchestration probes.
+- Alembic migrations (currently `init_db` does `create_all` at boot,
+  which is fine for the per-user schema but won't carry future changes
+  cleanly).
+- `pgvector` for `messages.embedding` (the column is already JSON-typed
+  for portability).
+- Optional MCP-server façade so the same CLI surface is available to
+  any MCP-compatible agent (Claude Desktop, Cursor, …).
 
 ---
 
 ## License
 
-MIT
+MIT.

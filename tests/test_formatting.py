@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from app.bot.delivery import _parse_chat_id_list
 from app.bot.formatting import (
     TELEGRAM_HARD_LIMIT,
     _polish_digest_body,
@@ -277,11 +276,4 @@ def test_format_digest_for_telegram_full_layout() -> None:
     assert "▪️ Украинские дроны атаковали " in out
 
 
-def test_parse_chat_id_list_handles_separators() -> None:
-    assert _parse_chat_id_list(None) == []
-    assert _parse_chat_id_list("") == []
-    assert _parse_chat_id_list(" 123 ") == ["123"]
-    assert _parse_chat_id_list("1,2,3") == ["1", "2", "3"]
-    assert _parse_chat_id_list("1, 2;3\n4") == ["1", "2", "3", "4"]
-    # Deduplicated, order preserved.
-    assert _parse_chat_id_list("5,5,7,5") == ["5", "7"]
+

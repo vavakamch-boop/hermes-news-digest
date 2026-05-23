@@ -29,7 +29,7 @@ COPY . .
 RUN mkdir -p /app/sessions /app/logs
 
 ENV HERMES_CONFIG=/app/configs/config.yaml \
-    TZ=Europe/Berlin
+    TZ=Europe/Moscow
 
 ENTRYPOINT ["/usr/bin/tini", "--"]
-CMD ["python", "-m", "app.main", "worker"]
+CMD ["python", "-m", "app.main"]
