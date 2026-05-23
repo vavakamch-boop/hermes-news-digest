@@ -1,0 +1,207 @@
+# Hermes News Digest — example configuration.
+#
+# Copy this file to `configs/config.yaml` (or set HERMES_CONFIG env var) and
+# adjust to your environment. Secrets (API keys, tokens) live in `.env`.
+
+# ---------------------------------------------------------------------------
+# Telegram channels to monitor.
+#
+# Each entry is either a string (channel username / id) or an object with
+# extended attributes used for importance scoring.
+# ---------------------------------------------------------------------------
+channels:
+  # Independent / international Russian-language news outlets.
+  - username: meduzalive
+    weight: 1.2
+    category: news
+  - username: bbcrussian
+    weight: 1.2
+    category: news
+  - username: istories_media
+    weight: 1.2
+    category: investigations
+  - username: novaya_pishet
+    weight: 1.2
+    category: investigations
+  - username: agentstvonews
+    weight: 1.1
+    category: news
+  - username: mediazzzona
+    weight: 1.1
+    category: news
+  - username: sotaproject
+    weight: 1.1
+    category: news
+  - username: astrapress
+    weight: 1.1
+    category: news
+  - username: currenttime
+    weight: 1.1
+    category: news
+  - username: radiosvoboda
+    weight: 1.0
+    category: news
+  - username: svtvnews
+    weight: 1.0
+    category: news
+  - username: dwglavnoe
+    weight: 1.0
+    category: news
+  - username: varlamov_news
+    weight: 1.0
+    category: news
+  - username: ostorozhno_novosti
+    weight: 1.0
+    category: news
+  - username: Ateobreaking
+    weight: 1.0
+    category: news
+
+# ---------------------------------------------------------------------------
+# Filtering layer.
+# ---------------------------------------------------------------------------
+filters:
+  # Drop messages whose cleaned text is shorter than this.
+  min_text_length: 40
+
+  # Reject media-only posts (no meaningful text).
+  drop_media_only: true
+
+  # Substring / regex patterns to mark as spam/ad and drop.
+  ad_patterns:
+    - "(?i)\\bpromo\\b"
+    - "(?i)\\bsponsored\\b"
+    - "(?i)\\breklama\\b"
+    - "(?i)купить\\s+курс"
+    - "(?i)переходи\\s+по\\s+ссылке"
+    - "(?i)#реклама"
+    - "(?i)t\\.me/\\+[A-Za-z0-9_-]+"
+
+  meme_patterns:
+    - "^[\\W_]{0,5}(лол|кек|ору|🤣|😂){2,}"
+    - "^(мем|meme)[:\\s]"
+
+  # Fuzzy duplicate detection threshold (0..100).
+  fuzzy_threshold: 92
+
+  # Cosine similarity threshold for embedding-based dedup (0..1).
+  embedding_similarity_threshold: 0.92
+
+  # How far back (in hours) we look when comparing against recent messages
+  # for duplicate detection.
+  duplicate_lookback_hours: 24
+
+# ---------------------------------------------------------------------------
+# Importance scoring weights. The total score is a weighted sum of:
+#   keyword_weight + channel_weight + views_score + reactions_score
+#   + ai_relevance_score
+# ---------------------------------------------------------------------------
+scoring:
+  # Channel base weight is taken from `channels[*].weight`. This multiplier
+  # tunes its contribution.
+  channel_multiplier: 1.0
+
+  # Views normalization — divide raw views by `views_norm`, then clamp to 1.0.
+  views_norm: 5000.0
+  # Reactions normalization.
+  reactions_norm: 50.0
+
+  # Per-keyword weight applied for every matching keyword (capped).
+  keyword_weight: 0.5
+  keyword_cap: 3.0
+
+  # AI relevance score is taken from the LLM (0..1).
+  ai_weight: 2.0
+
+  # Messages with importance >= digest_threshold are eligible for the digest.
+  digest_threshold: 1.5
+
+# ---------------------------------------------------------------------------
+# Keywords that boost importance. Case-insensitive substring match on the
+# cleaned text. Tailored for Russian-language news monitoring.
+# ---------------------------------------------------------------------------
+keywords:
+  - Путин
+  - Кремль
+  - война
+  - Украина
+  - санкции
+  - мобилизация
+  - ВСУ
+  - Зеленский
+  - Минобороны
+  - переговоры
+  - выборы
+  - оппозиция
+  - арест
+  - обыск
+  - приговор
+  - закон
+  - Госдума
+  - Конституция
+  - протест
+  - ракета
+  - дрон
+  - удар
+  - погибли
+  - раненые
+  - Лукашенко
+  - Беларусь
+
+# ---------------------------------------------------------------------------
+# LLM provider (OpenRouter).
+# ---------------------------------------------------------------------------
+ai:
+  base_url: "https://openrouter.ai/api/v1"
+  chat_model: "openai/gpt-4o-mini"
+  embedding_model: "openai/text-embedding-3-small"
+  # Hard cap on tokens passed to the digest prompt (truncates if exceeded).
+  max_context_chars: 60000
+  # Per-call temperature.
+  temperature: 0.2
+  # Maximum tokens for the LLM response.
+  #
+  # "Reasoning" models (gpt-oss, o1, etc.) spend a non-trivial fraction of
+  # this budget on hidden chain-of-thought tokens. If you see
+  # finish_reason="length" or empty content fields, raise this.
+  max_output_tokens: 4000
+  # Retry policy.
+  max_retries: 4
+  retry_backoff_seconds: 2.0
+
+# ---------------------------------------------------------------------------
+# Digest generation / delivery.
+# ---------------------------------------------------------------------------
+digest:
+  # Morning digest: covers the last `morning_lookback_hours` hours.
+  morning_lookback_hours: 12
+  # Evening digest: covers the last `evening_lookback_hours` hours.
+  evening_lookback_hours: 24
+  # Maximum number of source messages fed to the LLM per digest.
+  max_messages_per_digest: 80
+  # If a digest message exceeds Telegram's limit it is split into chunks.
+  telegram_message_chunk_size: 3800
+
+# ---------------------------------------------------------------------------
+# Live feed — every accepted message is re-published to FEED_CHAT_ID
+# (a Telegram channel/group) with a hyperlink back to the original post.
+# Independent from the AI-summarised digest that goes to DIGEST_DM_CHAT_ID.
+# ---------------------------------------------------------------------------
+feed:
+  enabled: true
+  # Minimum importance score required to forward. 0.0 = everything that
+  # survives the filter pipeline. Raise this if the feed channel feels noisy.
+  min_importance: 0.0
+  # Per-message body length cap (Telegram caps at 4096; leave headroom).
+  max_text_length: 3500
+
+# ---------------------------------------------------------------------------
+# Scheduler — cron-like times in the configured TZ.
+# ---------------------------------------------------------------------------
+scheduler:
+  timezone: "Europe/Moscow"
+  morning_cron: "0 8 * * *"      # 08:00 every day (Moscow time)
+  evening_cron: "0 23 * * *"     # 23:00 every day (Moscow time)
+  # Optional housekeeping: prune messages older than N days. 0 = disabled.
+  prune_messages_older_than_days: 30
+  housekeeping_cron: "30 3 * * *"

@@ -1,0 +1,59 @@
+# Local dev scripts (one-shot smoke/login helpers, not part of the app).
+/scripts/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+*.egg
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.tox/
+
+# Virtual envs
+.venv/
+venv/
+env/
+
+# Env files
+.env
+.env.*
+!.env.example
+
+# Telethon session files
+*.session
+*.session-journal
+sessions/
+
+# Logs
+logs/*.log
+logs/*.gz
+*.log
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Local config overrides
+configs/config.local.yaml
+configs/config.yaml
+
+# Docker volumes (local)
+.data/
+postgres-data/
+redis-data/
